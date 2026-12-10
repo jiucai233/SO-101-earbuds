@@ -37,6 +37,21 @@ uv pip install git+https://github.com/facebookresearch/sam2.git
 ## 2. Datasets, Textures, and Pretrained Model Links
 
 - **Teleoperation Datasets (`v1` 33 eps, `v2` 50 eps, combined `v1+v2` 83 eps):** Recorded locally on a 6-DoF SO-101 leader-follower setup (`so101_follower`, 30 Hz, dual 640x480 RGB cameras `front` and `wrist`, task prompt `"put the earbuds back to the case"`).
+  Public copies on the Hugging Face Hub (LeRobot v3.0 format):
+  | Report name | Hugging Face dataset | Internal ID used below |
+  |---|---|---|
+  | `v1` (33 eps, raw) | https://huggingface.co/datasets/jiucai233/so101_earbuds_v1 | `local/so101_earbuds_v2` |
+  | `v2` (50 eps, raw) | https://huggingface.co/datasets/jiucai233/so101_earbuds_v2 | `local/so101_earbuds_v3` |
+  | `v2` clean + `p6` (50 eps) | https://huggingface.co/datasets/jiucai233/so101_earbuds_v2_clean_p6 | `local/so101_earbuds_v3_clean_p6` |
+
+  Download them under the internal IDs so every command in this guide works unchanged:
+  ```bash
+  L=~/.cache/huggingface/lerobot/local
+  hf download jiucai233/so101_earbuds_v1 --repo-type dataset --local-dir $L/so101_earbuds_v2
+  hf download jiucai233/so101_earbuds_v2 --repo-type dataset --local-dir $L/so101_earbuds_v3
+  hf download jiucai233/so101_earbuds_v2_clean_p6 --repo-type dataset --local-dir $L/so101_earbuds_v3_clean_p6
+  ```
+  The merged `v1+v2` set (`local/so101_earbuds_v23_clean`) is not uploaded; rebuild it from the two raw sets (Section 3).
 - **Pretrained Policy Weights (Hugging Face Hub):**
   - SmolVLA base: https://huggingface.co/lerobot/smolvla_base
   - $\pi_{0.5}$ base: https://huggingface.co/lerobot/pi05_base
@@ -68,6 +83,18 @@ uv run python local/preprocess_dataset.py \
   --thresh 1.0 --pad 10 --glitch_thresh 25.0 --span 4
 ```
 
+### Building the merged `v1+v2` dataset
+Clean both sessions with the same command, then merge them with LeRobot's dataset editor:
+
+```bash
+L=~/.cache/huggingface/lerobot/local
+uv run python local/preprocess_dataset.py --src local/so101_earbuds_v2 --dst local/so101_earbuds_v2_clean
+uv run python local/preprocess_dataset.py --src local/so101_earbuds_v3 --dst local/so101_earbuds_v3_clean
+uv run lerobot-edit-dataset --new_repo_id=local/so101_earbuds_v23_clean --operation.type=merge \
+  "--operation.repo_ids=[local/so101_earbuds_v2_clean,local/so101_earbuds_v3_clean]" \
+  "--operation.roots=[$L/so101_earbuds_v2_clean,$L/so101_earbuds_v3_clean]"
+```
+
 ### Post-Grasp Pause Capping (`p6`, Anchor Threshold $1.2^\circ$) & Optional Background Augmentation
 `trim_dataset.py` handles boundary trimming; `p6` pause capping and optional ARRO / GreenAug compositing are performed by `arro_build.py`:
 
@@ -89,15 +116,16 @@ For optional SAM 2 mask extraction and DTD texture compositing (`GreenMix p6`), 
 
 ## 4. Model Training
 
-### ACT (`v1+v2`, Apple Silicon MPS, 80k steps)
+### ACT (`v1+v2`, NVIDIA RTX 4090 GPU, 80k steps)
 ```bash
 uv run lerobot-train \
   --dataset.repo_id=local/so101_earbuds_v23_clean \
+  --dataset.image_transforms.enable=true \
   --policy.type=act \
   --policy.chunk_size=100 \
   --policy.n_action_steps=100 \
   --policy.optimizer_lr=1e-5 \
-  --policy.device=mps \
+  --policy.device=cuda \
   --policy.push_to_hub=false \
   --batch_size=8 \
   --steps=80000 \
@@ -109,6 +137,7 @@ uv run lerobot-train \
 ```bash
 uv run lerobot-train \
   --dataset.repo_id=local/so101_earbuds_v3 \
+  --dataset.image_transforms.enable=true \
   --policy.type=smolvla \
   --policy.pretrained_path=lerobot/smolvla_base \
   --rename_map='{"observation.images.front": "observation.images.camera1", "observation.images.wrist": "observation.images.camera2"}' \
@@ -125,6 +154,7 @@ uv run lerobot-train \
 ```bash
 uv run lerobot-train \
   --dataset.repo_id=local/so101_earbuds_v3_clean_p6 \
+  --dataset.image_transforms.enable=true \
   --policy.type=diffusion \
   --policy.n_obs_steps=2 \
   --policy.horizon=64 \
@@ -146,9 +176,14 @@ uv run lerobot-train \
   --dataset.repo_id=local/so101_earbuds_v3_clean \
   --policy.type=pi05 \
   --policy.pretrained_path=lerobot/pi05_base \
+  --policy.dtype=bfloat16 \
+  --policy.train_expert_only=true \
+  --policy.gradient_checkpointing=true \
   --policy.device=cuda \
   --policy.push_to_hub=false \
+  --batch_size=8 \
   --steps=30000 \
+  --seed=1000 \
   --output_dir=outputs/train/pi05_so101_earbuds_v3_clean
 ```
 

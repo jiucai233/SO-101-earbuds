@@ -50,6 +50,8 @@ We collected two main teleoperation sessions with complementary spatial distribu
 - **Dataset `v1` (33 episodes, 36,609 frames):** Earbuds were placed toward the rear half of the desk with wider initial arm pose variation (`shoulder_lift` std $25.4^\circ$). Relative to `v2`, the overhead `front` camera was positioned 5–8 cm differently.
 - **Dataset `v2` (50 episodes, 40,085 frames):** Earbuds were placed in the forward wood-desk area beside a gray mat, with tighter initial pose clustering (`elbow` std $3.9^\circ$). Because of the uniform single-session setup, most baselines trained solely on `v2` before testing whether mixing `v1+v2` (83 episodes) improved physical robustness.
 
+**Data availability:** both raw sessions and the cleaned `v2` set are public on the Hugging Face Hub: [`jiucai233/so101_earbuds_v1`](https://huggingface.co/datasets/jiucai233/so101_earbuds_v1), [`jiucai233/so101_earbuds_v2`](https://huggingface.co/datasets/jiucai233/so101_earbuds_v2), [`jiucai233/so101_earbuds_v2_clean_p6`](https://huggingface.co/datasets/jiucai233/so101_earbuds_v2_clean_p6). The merged `v1+v2` set is rebuilt from the two raw sessions (see [`training/train_commands.md`](training/train_commands.md)).
+
 ---
 
 ## 3. Data Preprocessing
@@ -75,14 +77,14 @@ We also evaluated background replacement on `v2` using SAM 2 foreground masks [7
 
 We compare four visuomotor policy families in LeRobot [1] on physical SO-101 hardware (Table 2):
 
-1. **ACT [2]:** Dual ResNet-18 [9] encoders with a Conditional VAE transformer predicting chunks of $H = 100$ or $H = 50$ actions from $n_{\text{obs}} = 1$, trained from scratch for 80k steps on Apple Silicon (MPS) using masked L1 action reconstruction and CVAE KL regularization ($\beta = 10$).
+1. **ACT [2]:** Dual ResNet-18 [9] encoders with a Conditional VAE transformer predicting chunks of $H = 100$ or $H = 50$ actions from $n_{\text{obs}} = 1$, trained from scratch for 80k steps (raw-`v2` baseline on Apple Silicon MPS; cleaned, augmented and `v1+v2` variants on an RTX 4090, all with LeRobot's default image augmentation) using masked L1 action reconstruction and CVAE KL regularization ($\beta = 10$).
 2. **SmolVLA [4]:** Compact Vision-Language-Action (VLA) model predicting 50-step chunks from $n_{\text{obs}} = 1$ via conditional flow-matching velocity MSE, finetuned on `v2` (from [`lerobot/smolvla_base`](https://huggingface.co/lerobot/smolvla_base)) and run locally on MPS.
 3. **Diffusion Policy [3]:** Dual ResNet-18 encoders with SpatialSoftmax [10] and an 89.2M-parameter 1D UNet ($n_{\text{obs}} = 2$, $H = 64$, execution length 32), trained for 40k steps (batch size 32) on an NVIDIA RTX 4090 using $\epsilon$-prediction MSE on cleaned `v2` (`p6`) with color/affine augmentation and DDIM [11] inference (100 training / 16 denoising steps) on MPS.
 4. **$\pi_{0.5}$ [5, 6]:** 4.1B-parameter VLA pairing a PaliGemma backbone with a flow-matching action expert ($H = 50$, 10 denoising steps), finetuned on an RTX 4090 using flow-matching velocity MSE for 30k steps on cleaned `v2` and `v1+v2` (plus supplementary 15k relative-action from [`hqfang/pi05-so100_101`](https://huggingface.co/hqfang/pi05-so100_101) and 4k RL-finetuned variants).
 
 | Policy | Architecture | Training | $n_{\text{obs}}$ | Chunk ($H$/exec) | Inference | Mode |
 |---|---|---|---:|---:|---|---|
-| ACT | ResNet-18 + CVAE Transformer | 80k, scratch (MPS) | 1 | 100 or 50 | Mac MPS | Sync |
+| ACT | ResNet-18 + CVAE Transformer | 80k, scratch (MPS / 4090) | 1 | 100 or 50 | Mac MPS | Sync |
 | SmolVLA | Compact VLM + Flow Matching | Finetuned on `v2` | 1 | 50 | Mac MPS | Sync |
 | Diffusion Policy | Dual ResNet-18 + UNet (89.2M) | 40k, 4090 (`bs=32`) | 2 | 64 / 32 (DDIM 16) | Mac MPS | Sync |
 | $\pi_{0.5}$ | PaliGemma + Flow-Matching Expert | 30k (15k rel), 4090 | 1 | 50 | 4090 → Mac | Async + RTC |

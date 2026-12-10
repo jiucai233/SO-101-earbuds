@@ -119,6 +119,7 @@ We collected two main teleoperation sessions with complementary spatial distribu
   \item \textbf{Dataset \texttt{v1} (33 episodes, 36,609 frames):} Earbuds were placed toward the rear half of the desk with wider initial arm pose variation (\texttt{shoulder\_lift} std $25.4^\circ$). Relative to \texttt{v2}, the overhead \texttt{front} camera was positioned 5--8\,cm differently.
   \item \textbf{Dataset \texttt{v2} (50 episodes, 40,085 frames):} Earbuds were placed in the forward wood-desk area beside a gray mat, with tighter initial pose clustering (\texttt{elbow} std $3.9^\circ$). Because of the uniform single-session setup, most baselines trained solely on \texttt{v2} before testing whether mixing \texttt{v1+v2} (83 episodes) improved physical robustness.
 \end{itemize}
+\noindent\textbf{Data availability.} Both raw sessions and the cleaned \texttt{v2} set are public on the Hugging Face Hub: \url{https://huggingface.co/datasets/jiucai233/so101_earbuds_v1}, \url{https://huggingface.co/datasets/jiucai233/so101_earbuds_v2}, and \url{https://huggingface.co/datasets/jiucai233/so101_earbuds_v2_clean_p6}; \texttt{v1+v2} is rebuilt by merging the two cleaned sessions.
 
 \section{Data Preprocessing}
 \label{sec:preprocess}
@@ -146,7 +147,7 @@ We also evaluated background replacement on \texttt{v2} using SAM~2 foreground m
 
 We compare four visuomotor policy families in LeRobot~\cite{cadene2024lerobot} on physical SO-101 hardware (Table~\ref{tab:models}):
 \begin{enumerate}
-  \item \textbf{ACT~\cite{zhao2023learning}:} Dual ResNet-18~\cite{he2016deep} encoders with a Conditional VAE transformer predicting chunks of $H=100$ or $H=50$ actions from $n_{\text{obs}}=1$, trained from scratch for 80k steps on Apple Silicon (MPS) using masked L1 action reconstruction and CVAE KL regularization ($\beta=10$).
+  \item \textbf{ACT~\cite{zhao2023learning}:} Dual ResNet-18~\cite{he2016deep} encoders with a Conditional VAE transformer predicting chunks of $H=100$ or $H=50$ actions from $n_{\text{obs}}=1$, trained from scratch for 80k steps (raw-\texttt{v2} baseline on Apple Silicon MPS; cleaned, augmented and \texttt{v1+v2} variants on an RTX 4090, all with default image augmentation) using masked L1 action reconstruction and CVAE KL regularization ($\beta=10$).
   \item \textbf{SmolVLA~\cite{shukor2025smolvla}:} Compact Vision-Language-Action (VLA) model predicting 50-step chunks from $n_{\text{obs}}=1$ via conditional flow-matching velocity MSE, finetuned on \texttt{v2} and run locally on MPS.
   \item \textbf{Diffusion Policy~\cite{chi2023diffusion}:} Dual ResNet-18 encoders with SpatialSoftmax~\cite{finn2016deep} and an 89.2M-parameter 1D UNet ($n_{\text{obs}}=2$, $H=64$, execution length 32), trained for 40k steps (batch size 32) on an NVIDIA RTX 4090 using $\epsilon$-prediction MSE on cleaned \texttt{v2} (\texttt{p6}) with color/affine augmentation and DDIM~\cite{song2021denoising} inference (100 training / 16 denoising steps) on MPS.
   \item \textbf{$\pi_{0.5}$~\cite{black2024pi0,pi2025pi05}:} 4.1B-parameter VLA pairing a PaliGemma backbone with a flow-matching action expert ($H=50$, 10 denoising steps), finetuned on an RTX 4090 using flow-matching velocity MSE for 30k steps on cleaned \texttt{v2} and \texttt{v1+v2} (plus supplementary 15k relative-action and 4k RL-finetuned variants).
@@ -162,7 +163,7 @@ We compare four visuomotor policy families in LeRobot~\cite{cadene2024lerobot} o
     \toprule
     \textbf{Policy} & \textbf{Architecture} & \textbf{Training} & \textbf{$n_{\text{obs}}$} & \textbf{Chunk ($H$/exec)} & \textbf{Inference} & \textbf{Mode} \\
     \midrule
-    ACT & ResNet-18 + CVAE Transformer & 80k, scratch (MPS) & 1 & 100 or 50 & Mac MPS & Sync \\
+    ACT & ResNet-18 + CVAE Transformer & 80k, scratch (MPS / 4090) & 1 & 100 or 50 & Mac MPS & Sync \\
     SmolVLA & Compact VLM + Flow Matching & Finetuned on \texttt{v2} & 1 & 50 & Mac MPS & Sync \\
     Diffusion Policy & Dual ResNet-18 + UNet (89.2M) & 40k, 4090 (\texttt{bs=32}) & 2 & 64 / 32 (DDIM 16) & Mac MPS & Sync \\
     $\pi_{0.5}$ & PaliGemma + Flow-Matching Expert & 30k (15k rel), 4090 & 1 & 50 & 4090$\rightarrow$Mac & Async + RTC \\
