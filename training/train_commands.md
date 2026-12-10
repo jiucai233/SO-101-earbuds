@@ -1,0 +1,159 @@
+# Reproducibility Guide: Data Preparation, Training, and Evaluation
+
+This guide documents how to reproduce the environment, data preprocessing, model training, Async + RTC serving, and physical evaluation reported in [`report/SO-101-earbuds-report.pdf`](../report/SO-101-earbuds-report.pdf).
+
+## 1. Environment Setup
+
+Clone `huggingface/lerobot` at base commit `e595b790` and apply the local deployment fixes:
+
+```bash
+git clone https://github.com/huggingface/lerobot.git
+cd lerobot
+git checkout e595b790
+git apply /path/to/SO-101-earbuds/inference_and_fixes/lerobot_mps_camera_fixes.patch
+
+# Install dependencies with uv
+uv sync --locked --extra all
+```
+
+Also copy the inference/data/evaluation scripts from this repository into `lerobot/local/` (and `inference_and_fixes/policy_server_rtc.py` to `src/lerobot/async_inference/policy_server_rtc.py`).
+
+## 2. Datasets, Textures, and Pretrained Model Links
+
+- **Teleoperation Datasets (`v1` 33 eps, `v2` 50 eps, combined `v1+v2` 83 eps):** Recorded locally on a 6-DoF SO-101 leader-follower setup (`so101_follower`, 30 Hz, dual 640x480 RGB cameras `front` and `wrist`, single task prompt `"put the earbuds back to the case"`).
+- **Pretrained Policy Weights (Hugging Face Hub):**
+  - SmolVLA base: https://huggingface.co/lerobot/smolvla_base
+  - $\pi_{0.5}$ base: https://huggingface.co/lerobot/pi05_base
+  - $\pi_{0.5}$ SO-100/101 relative-action checkpoint (`hqfang`): https://huggingface.co/hqfang/pi05-so100_101
+- **Auxiliary Vision Assets (for optional background randomization in `data_processing/`):**
+  - SAM 2 (`facebook/sam2`): https://github.com/facebookresearch/sam2
+  - Describable Textures Dataset (DTD): https://www.robots.ox.ac.uk/~vgg/data/dtd/
+
+## 3. Data Collection and Preprocessing
+
+### Recording Demonstrations (`v1` / `v2`)
+```bash
+uv run lerobot-record \
+  --robot.type=so101_follower --robot.id=follower \
+  --teleop.type=so101_leader --teleop.id=leader \
+  --robot.cameras='{front: {type: opencv, index_or_path: 0, width: 640, height: 480, fps: 30}, wrist: {type: opencv, index_or_path: 1, width: 640, height: 480, fps: 30}}' \
+  --dataset.repo_id=local/so101_earbuds_session \
+  --dataset.single_task="put the earbuds back to the case" \
+  --dataset.episode_time_s=60 --dataset.num_episodes=50
+```
+
+### Boundary Trimming & 15-Band USB Glitch Repair
+```bash
+uv run python local/preprocess_dataset.py \
+  --src local/so101_earbuds_raw \
+  --dst local/so101_earbuds_clean \
+  --thresh 1.0 --pad 10 --glitch-thresh 25.0 --span 4
+```
+
+### Post-Grasp Pause Capping (`p6`, $K=6$ frames) & Optional Background Augmentation
+- Static wait segments where joint deltas satisfy $\max_j |a_{t,j} - a_{t-1,j}| < 0.4^\circ$ are capped to $K=6$ frames via `local/trim_dataset.py` and `local/preprocess_dataset.py` (see also [`training/run_act_v3_greenmix_p6.sh`](run_act_v3_greenmix_p6.sh)).
+- Optional SAM 2 mask extraction and DTD texture compositing (`ARRO` / `GreenAug` / `GreenMix p6`): run `local/arro_sam2.py` followed by `local/arro_build.py`.
+
+## 4. Model Training
+
+### ACT (`v2` or `v1+v2`, Apple Silicon MPS, 80k steps)
+```bash
+uv run lerobot-train \
+  --dataset.repo_id=local/so101_earbuds_v23_clean \
+  --policy.type=act \
+  --policy.chunk_size=100 \
+  --policy.n_action_steps=100 \
+  --policy.device=mps \
+  --policy.push_to_hub=false \
+  --batch_size=8 \
+  --steps=80000 \
+  --optimizer.lr=1e-5 \
+  --seed=1000 \
+  --output_dir=outputs/train/act_so101_earbuds_v12_clean
+```
+
+### SmolVLA (Mac MPS, 10k steps)
+```bash
+uv run lerobot-train \
+  --dataset.repo_id=local/so101_earbuds_v3 \
+  --policy.type=smolvla \
+  --policy.pretrained_path=lerobot/smolvla_base \
+  --rename_map='{"observation.images.front": "observation.images.camera1", "observation.images.wrist": "observation.images.camera2"}' \
+  --policy.device=mps \
+  --policy.push_to_hub=false \
+  --batch_size=16 \
+  --steps=10000 \
+  --optimizer.lr=1e-4 \
+  --seed=1000 \
+  --output_dir=outputs/train/smolvla_earbuds_v2
+```
+
+### Diffusion Policy (NVIDIA RTX 4090 GPU, 40k steps, DDIM 16)
+```bash
+uv run lerobot-train \
+  --dataset.repo_id=local/so101_earbuds_v3_clean_p6 \
+  --policy.type=diffusion \
+  --policy.n_obs_steps=2 \
+  --policy.horizon=64 \
+  --policy.n_action_steps=32 \
+  --policy.num_inference_steps=16 \
+  --policy.crop_shape='[441, 588]' \
+  --policy.device=cuda \
+  --policy.push_to_hub=false \
+  --batch_size=32 \
+  --steps=40000 \
+  --optimizer.lr=1e-4 \
+  --seed=1000 \
+  --output_dir=outputs/train/diffusion_so101_earbuds_v2
+```
+
+### $\pi_{0.5}$ Finetuning (NVIDIA RTX 4090 GPU, 30k steps)
+```bash
+uv run lerobot-train \
+  --dataset.repo_id=local/so101_earbuds_v3_clean \
+  --policy.type=pi05 \
+  --policy.pretrained_path=lerobot/pi05_base \
+  --policy.device=cuda \
+  --policy.push_to_hub=false \
+  --steps=30000 \
+  --output_dir=outputs/train/pi05_so101_earbuds_v2_clean
+```
+
+## 5. Real-Robot Deployment & Evaluation
+
+### Local Synchronous Execution (ACT, SmolVLA, Diffusion on MPS)
+```bash
+HF_HUB_OFFLINE=1 uv run lerobot-rollout \
+  --strategy.type=episodic \
+  --device=mps --policy.device=mps \
+  --policy.path=outputs/train/act_so101_earbuds_v12_clean/checkpoints/080000/pretrained_model \
+  --robot.type=so101_follower --robot.id=follower --robot.max_relative_target=5 \
+  --robot.cameras='{front: {type: opencv, index_or_path: 0, width: 640, height: 480, fps: 30}, wrist: {type: opencv, index_or_path: 1, width: 640, height: 480, fps: 30}}' \
+  --dataset.repo_id=local/eval_act_v12 \
+  --dataset.num_episodes=20 --dataset.episode_time_s=30 --dataset.reset_time_s=10 \
+  --dataset.single_task="put the earbuds back to the case"
+```
+
+### Remote Async + RTC Execution for $\pi_{0.5}$
+```bash
+# 1. On remote RTX 4090 host (`lab`):
+python -m lerobot.async_inference.policy_server_rtc \
+  --host=127.0.0.1 --fps=30 --port=8091 \
+  --rtc=true --rtc_mode=guided --rtc_execution_horizon=10 --rtc_fixed_delay=6
+
+# 2. On Mac connected to SO-101: forward SSH port & run client
+ssh -L 8091:127.0.0.1:8091 lab
+uv run python local/robot_client_record.py \
+  --server_address=127.0.0.1:8091 \
+  --policy_type=pi05 --policy_device=cuda \
+  --pretrained_name_or_path=/path/to/pi05/pretrained_model \
+  --actions_per_chunk=50 --chunk_size_threshold=0.6 --aggregate_fn_name=latest_only \
+  --robot.type=so101_follower --robot.id=follower --robot.max_relative_target=5 \
+  --dataset.num_episodes=20 --dataset.episode_time_s=30 --dataset.reset_time_s=10
+```
+
+### Automated Rollout Orchestration & Scoring (`evaluation/`)
+```bash
+uv run python evaluation/run_ablation.py --run 07_act_v23_clean
+uv run python evaluation/score_ablation.py
+```

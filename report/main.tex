@@ -1,0 +1,271 @@
+\documentclass[10pt]{article}
+
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\input{glyphtounicode}
+\pdfgentounicode=1
+
+\usepackage[letterpaper,left=1.1in,right=1.1in,top=1.0in,bottom=1.0in]{geometry}
+\usepackage{newtxtext,newtxmath}
+\usepackage{microtype}
+\usepackage{amsmath}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{colortbl}
+\usepackage{graphicx}
+\usepackage{xcolor}
+\usepackage{enumitem}
+\usepackage[font=small,labelfont=bf]{caption}
+\usepackage{fancyhdr}
+\usepackage{cite}
+\usepackage{url}
+\usepackage[hyperfootnotes=false,colorlinks=true,linkcolor=blue!55!black,citecolor=blue!55!black,urlcolor=blue!55!black]{hyperref}
+
+\graphicspath{{figures/}}
+
+\definecolor{openaiTeal}{HTML}{10A37F}
+\definecolor{openaiSlate}{HTML}{374151}
+
+\pagestyle{fancy}
+\fancyhf{}
+\renewcommand{\headrulewidth}{0pt}
+\renewcommand{\footrulewidth}{0pt}
+\fancyfoot[C]{\small\thepage}
+
+\setlength{\parskip}{5pt}
+\setlength{\parindent}{0pt}
+\setlength{\emergencystretch}{2em}
+\setlist[itemize]{leftmargin=1.4em,itemsep=2pt,topsep=2pt}
+\setlist[enumerate]{leftmargin=1.5em,itemsep=2pt,topsep=2pt}
+
+\begin{document}
+
+% --- GPT-4 / NeurIPS Style Title Banner ---
+\thispagestyle{plain}
+\begin{center}
+  \rule{\linewidth}{2.0pt}\\[0.9em]
+  {\LARGE\bfseries Real-Robot Imitation Learning for Putting Wireless Earbuds Back into a Charging Case on SO-101\par}
+  \vspace{0.6em}
+  \rule{\linewidth}{0.8pt}\\[1.1em]
+  {\large\bfseries Yingjun Shen\thanks{Please cite this work as ``Shen (2026)''. Written for \textit{Visual Information Analysis (2026) --- Final Project Technical Report}. Hardware experiments ran on a physical 6-DoF SO-101 arm with Apple Silicon MPS and remote NVIDIA RTX 4090 inference.}}\\[0.35em]
+  {\small\color{openaiSlate} Visual Information Analysis (2026) \quad$\cdot$\quad December 9, 2026}
+\end{center}
+\vspace{0.8em}
+
+% --- Centered Abstract Block ---
+\begin{center}
+  \textbf{\large Abstract}
+\end{center}
+\vspace{-0.3em}
+\begin{center}
+\begin{minipage}{0.91\linewidth}
+\small
+We report the data collection, preprocessing, model training, deployment engineering, and physical robot evaluation for a compact manipulation task: picking up dark wireless earbuds and placing them back into an open charging case using a 6-DoF SO-101 follower arm with dual $640\times 480$ RGB cameras at 30\,Hz. On physical hardware, two dark anti-slip circular pads on the inner fingertips mimic earbuds in the wrist camera view, while shared-hub USB transfers corrupt $\approx 0.7\%$ of front camera frames and teleoperators leave idle pauses before lifting. We collect two teleoperation sessions (\texttt{v1}, 33 episodes; \texttt{v2}, 50 episodes), clean the data with boundary trimming, 15-band glitch replacement, and 6-frame pause capping, and train four policy families in LeRobot: ACT, SmolVLA, Diffusion Policy, and $\pi_{0.5}$ served remotely with Asynchronous Inference and Real-Time Chunking (Async + RTC). We also fix redundant per-tick observation preprocessing on Apple Silicon (MPS), OpenCV stall crashes, idle-reset camera polling, and a warmup latency lock in the RTC server, raising live ACT control from 11--18\,Hz to 29.1--29.6\,Hz. Across 160 aligned core episodes ($n=20$ per model across 8 main configurations, within 220 total recorded rollouts), ACT trained on the combined multi-session dataset (\texttt{v1+v2}, 83 episodes) achieves the strongest real-robot performance with \textbf{7/20 (35\%, 95\% CI 18--57\%)} sustained grasps and \textbf{4/20 (20\%, 95\% CI 8--42\%)} verified case placements, and maintains \textbf{6/20 (30\%)} grasps with \textbf{1/20 (5\%)} verified placement after moving the overhead camera, outperforming single-session clean \texttt{v2} ACT (\textbf{1/20, 5\%} grasp; \textbf{0/20, 0\%} placement), SmolVLA (\textbf{1/20, 5\%}), and $\pi_{0.5}$ with Async + RTC (\textbf{7/20, 35\%} grasp; \textbf{0/20, 0\%} placement).
+\end{minipage}
+\end{center}
+\vspace{1.0em}
+
+\section{Introduction}
+
+This technical report documents an end-to-end real-robot study of visuomotor manipulation on a low-cost 6-DoF SO-101 leader-follower arm tasked with \textit{``put the earbuds back to the case.''} While open-source imitation learning frameworks such as LeRobot~\cite{cadene2024lerobot} make it straightforward to train policies including Action Chunking Transformers (ACT)~\cite{zhao2023learning}, Diffusion Policy~\cite{chi2023diffusion}, SmolVLA~\cite{shukor2025smolvla}, and $\pi_{0.5}$~\cite{black2024pi0,pi2025pi05}, sub-centimeter insertion with small dark objects remains challenging on real commodity hardware.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=0.98\linewidth]{fig1_task_challenges.jpg}
+  \caption{\textbf{Physical hardware and sensing challenges on SO-101.} \textbf{(a)} Overhead \texttt{front} camera ($640\times 480$): black earbuds span roughly 25\,px next to the open dark charging case. \textbf{(b)} \texttt{wrist} camera showing the two $\approx 17$\,mm circular matte-black anti-slip pads attached to the inner jaw tips. \textbf{(c)} Real USB frame tearing/green-band corruption (right half, frame 880) alongside its nearest-good repaired neighbor (left half, frame 878).}
+  \label{fig:challenges}
+\end{figure}
+
+In our setup, four concrete difficulties limit closed-loop reliability (Fig.~\ref{fig:challenges}):
+\begin{enumerate}
+  \item \textbf{Small, low-contrast targets:} Each matte-black earbud spans only $\approx 25$\,px in the overhead \texttt{front} image, and the charging case slots are also dark.
+  \item \textbf{Gripper jaw pads:} Two $\approx 17$\,mm circular matte-black rubber anti-slip pads ($3.5$\,mm thick) attached to the inner jaw tips reduce maximum opening to $\le 33\%$ ($\approx 0.47$--$0.50$\,rad) and look visually similar to an earbud inside the close-range \texttt{wrist} camera view.
+  \item \textbf{Recording artifacts:} Dual $640\times 480$ UVC cameras sharing a USB bus produce green or torn horizontal bands on $\approx 0.7\%$ of \texttt{front} frames, while human teleoperators pause before lifting after closing the gripper.
+  \item \textbf{Real-time control bottlenecks:} Unoptimized local Apple Silicon (MPS) preprocessing, transient OpenCV timeouts, and conservative latency estimation on remote GPU servers degrade closed-loop execution unless fixed directly in the control stack.
+\end{enumerate}
+
+The remainder of this report covers how the real-robot demonstrations were collected (Section~\ref{sec:data}), how preprocessing cleaned the datasets (Section~\ref{sec:preprocess}), which models and local systems fixes were used (Section~\ref{sec:models}), how Async + RTC was configured and debugged for $\pi_{0.5}$ (Section~\ref{sec:rtc}), and how all 220 real-robot episodes were evaluated (Section~\ref{sec:eval}), followed by conclusions and limitations (Section~\ref{sec:conclusion}).
+
+\section{Data Collection}
+\label{sec:data}
+
+All demonstrations were collected on a 6-DoF SO-101 follower arm (\texttt{so101\_follower}) teleoperated manually using an SO-101 leader arm at 30\,Hz. Each timestep records a 6-dimensional joint state vector (\texttt{observation.state}: five arm joints in degrees plus normalized gripper opening on a 0--100 scale), the corresponding 6-dimensional leader target action (\texttt{action}), and two synchronized $640\times 480$ RGB images at 30\,fps:
+\begin{itemize}
+  \item \textbf{\texttt{front}:} Overhead third-person camera covering the earbuds, charging case, and workspace.
+  \item \textbf{\texttt{wrist}:} Eye-in-hand camera mounted above the follower gripper viewing the jaw tips and target object.
+\end{itemize}
+
+\begin{table}[t]
+  \centering
+  \caption{\textbf{Summary of real-robot demonstration datasets collected via teleoperation.} Combining \texttt{v1} and \texttt{v2} yields 83 cleaned episodes across varied camera viewpoints and desk positions.}
+  \label{tab:datasets}
+  \footnotesize
+  \setlength{\tabcolsep}{4.0pt}
+  \begin{tabular}{@{}lcccc@{}}
+    \toprule
+    \textbf{Dataset Version} & \textbf{Episodes} & \textbf{Total Frames} & \textbf{Avg/Ep} & \textbf{Notes} \\
+    \midrule
+    \texttt{v1} (raw session 1) & 33 & 36,609 & 1,017 & Rear desk, broader poses, 5--8\,cm \texttt{front} shift \\
+    \texttt{v2} (raw session 2) & 50 & 40,085 & 802 & Forward desk, tighter clustering (\texttt{elbow} std $3.9^\circ$) \\
+    \texttt{v2} (trimmed) & 50 & 33,046 & 661 & Removed static start/end waiting frames \\
+    \texttt{v2} (clean + \texttt{p6}) & 50 & 27,200 & 544 & USB glitch repair + 6-frame pause capping \\
+    \texttt{v1+v2} (clean) & 83 & 62,695 & 755 & Merged multi-session demos ($1.66\times$ \texttt{v2} eps) \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+We collected two main teleoperation sessions with complementary spatial distributions (Table~\ref{tab:datasets}):
+\begin{itemize}
+  \item \textbf{Dataset \texttt{v1} (33 episodes, 36,609 frames):} Earbuds were placed toward the rear half of the desk with wider initial arm pose variation (\texttt{shoulder\_lift} std $25.4^\circ$). Relative to \texttt{v2}, the overhead \texttt{front} camera was positioned 5--8\,cm differently.
+  \item \textbf{Dataset \texttt{v2} (50 episodes, 40,085 frames):} Earbuds were placed in the forward wood-desk area beside a gray mat, with tighter initial pose clustering (\texttt{elbow} std $3.9^\circ$). Because of the uniform single-session setup, most baselines trained solely on \texttt{v2} before testing whether mixing \texttt{v1+v2} (83 episodes) improved physical robustness.
+\end{itemize}
+
+\section{Data Preprocessing}
+\label{sec:preprocess}
+
+Raw teleoperation recordings contain idle boundary pauses, corrupted USB camera frames, and motionless post-grasp waits that degrade policy training. We apply a three-stage preprocessing pipeline:
+
+\begin{enumerate}
+  \item \textbf{Boundary idle trimming:} Removing static operator waiting periods at the start and end of each episode trims \texttt{v2} from 40,085 to 33,046 frames across 50 episodes.
+
+  \item \textbf{USB glitch detection and repair:} Dual $640\times 480$ UVC streams sharing a USB bus corrupt $\approx 0.7\%$ of \texttt{front} frames with green blocks or torn horizontal bands (Fig.~\ref{fig:challenges}c). We evaluate grayscale thumbnails partitioned into 15 overlapping horizontal bands $b \in \{1,\dots,15\}$ across clean neighbor pairs $(a, a+d)$:
+  \begin{equation}
+    S(t) = \max_{d,\, k=t-a}\; \max_{b \in \{1..15\}} \left( \min\big(\Delta_b(a, t), \Delta_b(t, a+d)\big) - \Delta_b(a, a+d) \right),
+  \end{equation}
+  where $\Delta_b(i,j)$ is the mean absolute intensity difference in band $b$. Frames exceeding $S(t) > 25$ gray levels are replaced per camera with the nearest clean frame while leaving state and action trajectories unchanged.
+
+  \item \textbf{Post-grasp pause capping (\texttt{p6}):} Kinematic analysis of \texttt{v2} shows teleoperators paused for 16--20 frames after closing the gripper before lifting. Because single-frame policies ($n_{\text{obs}}=1$) stall when replanning inside zero-motion plateaus, we cap contiguous near-static segments ($\max_j |a_{t,j}-a_{t-1,j}| < 0.4^\circ$) to 6 frames ($0.2$\,s), reducing \texttt{v2} from 33,046 to 27,200 frames while preserving gripper settling.
+\end{enumerate}
+
+We also evaluated background replacement on \texttt{v2} using SAM~2 foreground masks~\cite{ravi2025sam2} with either neutral masking (ARRO) or Describable Textures Dataset~\cite{cimpoi2014describing} backgrounds during training (GreenAug / GreenMix~\texttt{p6}). Because neither yielded any verified case placements, our primary analysis focuses on cleaned real demonstrations (\texttt{v2} vs.\ \texttt{v1+v2}).
+
+\section{Models, Training, and Local Deployment}
+\label{sec:models}
+
+\subsection{Evaluated Policy Architectures}
+
+We compare four visuomotor policy families in LeRobot~\cite{cadene2024lerobot} on physical SO-101 hardware (Table~\ref{tab:models}):
+\begin{enumerate}
+  \item \textbf{ACT~\cite{zhao2023learning}:} Dual ResNet-18~\cite{he2016deep} encoders with a Conditional VAE transformer predicting chunks of $H=100$ or $H=50$ actions from $n_{\text{obs}}=1$, trained from scratch for 80k steps on Apple Silicon (MPS) using masked L1 action reconstruction and CVAE KL regularization ($\beta=10$).
+  \item \textbf{SmolVLA~\cite{shukor2025smolvla}:} Compact Vision-Language-Action (VLA) model predicting 50-step chunks from $n_{\text{obs}}=1$ via conditional flow-matching velocity MSE, finetuned on \texttt{v2} and run locally on MPS.
+  \item \textbf{Diffusion Policy~\cite{chi2023diffusion}:} Dual ResNet-18 encoders with SpatialSoftmax~\cite{finn2016deep} and an 89.2M-parameter 1D UNet ($n_{\text{obs}}=2$, $H=64$, execution length 32), trained for 40k steps (batch size 32) on an NVIDIA RTX 4090 using $\epsilon$-prediction MSE on cleaned \texttt{v2} (\texttt{p6}) with color/affine augmentation and DDIM~\cite{song2021denoising} inference (100 training / 16 denoising steps) on MPS.
+  \item \textbf{$\pi_{0.5}$~\cite{black2024pi0,pi2025pi05}:} 4.1B-parameter VLA pairing a PaliGemma backbone with a flow-matching action expert ($H=50$, 10 denoising steps), finetuned on an RTX 4090 using flow-matching velocity MSE for 30k steps on cleaned \texttt{v2} and \texttt{v1+v2} (plus supplementary 15k relative-action and 4k RL-finetuned variants).
+\end{enumerate}
+
+\begin{table}[t]
+  \centering
+  \caption{\textbf{Model architectures, training setups, and deployment modes evaluated on the SO-101 robot.}}
+  \label{tab:models}
+  \footnotesize
+  \setlength{\tabcolsep}{3.8pt}
+  \begin{tabular}{@{}llccccc@{}}
+    \toprule
+    \textbf{Policy} & \textbf{Architecture} & \textbf{Training} & \textbf{$n_{\text{obs}}$} & \textbf{Chunk ($H$/exec)} & \textbf{Inference} & \textbf{Mode} \\
+    \midrule
+    ACT & ResNet-18 + CVAE Transformer & 80k, scratch (MPS) & 1 & 100 or 50 & Mac MPS & Sync \\
+    SmolVLA & Compact VLM + Flow Matching & Finetuned on \texttt{v2} & 1 & 50 & Mac MPS & Sync \\
+    Diffusion Policy & Dual ResNet-18 + UNet (89.2M) & 40k, 4090 (\texttt{bs=32}) & 2 & 64 / 32 (DDIM 16) & Mac MPS & Sync \\
+    $\pi_{0.5}$ & PaliGemma + Flow-Matching Expert & 30k (15k rel), 4090 & 1 & 50 & 4090$\rightarrow$Mac & Async + RTC \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\subsection{Local MPS Inference and Camera Fixes}
+
+Synchronous 30\,Hz execution on macOS initially throttled to 11--18\,Hz and aborted on transient camera delays. Three engineering fixes stabilized local deployment:
+\begin{itemize}
+  \item \textbf{Pop-tick preprocessing skip:} Every 30\,Hz control tick previously preprocessed dual $640\times 480$ images and uploaded tensors to MPS even when popping an action from the queue. Reusing cached observations when per-tick updates are unnecessary preserves full updates for Diffusion ($n_{\text{obs}}=2$) while cutting ACT pop-only tick latency from \textbf{2.60--2.86\,ms} to \textbf{0.58--0.59\,ms} (Fig.~\ref{fig:latency}a) and lifting live ACT throughput to \textbf{29.1--29.6\,Hz}.
+  \item \textbf{Camera timeout and reset guards:} Extending OpenCV frame-age checks with a bounded $2\times$ grace window prevents encoding CPU spikes from aborting episodes, and disabling camera polling during passive between-episode resets eliminates idle stalls.
+\end{itemize}
+
+On Apple Silicon MPS, ACT computes a chunk in $\approx 42$\,ms ($1.4$\,ms/tick amortized), well within the 33.3\,ms budget, whereas the 89.2M-parameter Diffusion Policy takes \textbf{185.8\,ms} per 32-step chunk ($9.0$\,ms/tick amortized, Fig.~\ref{fig:latency}b), causing $\approx 0.19$\,s synchronous pauses because LeRobot does not implement real-time chunking for Diffusion.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=0.96\linewidth]{fig5b_mps_latency.pdf}
+  \caption{\textbf{Mac MPS inference latency measurements (300 timed ticks after warmup).} \textbf{(a)} Pop-tick skipping reduces ACT pop-only tick latency from 2.59--2.86\,ms to 0.58--0.59\,ms while leaving $n_{\text{obs}}=2$ policies unchanged. \textbf{(b)} Chunk compute vs.\ amortized mean cost per tick against the 33.3\,ms (30\,Hz) budget.}
+  \label{fig:latency}
+\end{figure}
+
+\section{Asynchronous Inference and Real-Time Chunking (Async + RTC)}
+\label{sec:rtc}
+
+Because the 4.1B-parameter $\pi_{0.5}$ model cannot run at 30\,Hz on local MPS, we deploy it across a remote RTX 4090 GPU server and the local robot controller using Asynchronous Inference with Real-Time Chunking~\cite{black2025rtc}:
+
+\begin{enumerate}
+  \item \textbf{SSH-tunneled client-server loop:} The RTX 4090 server runs policy inference over gRPC while the local Mac client connects via an SSH port-forwarded tunnel at 30\,Hz. Once 60\% of the active 50-step chunk is consumed, the client prefetches the next chunk in the background under a latest-only policy, masking $140$--$180$\,ms steady-state round-trip latency without pausing robot motion.
+  \item \textbf{Guided vs.\ Trained RTC:} To keep trajectories smooth across asynchronous chunk handoffs, RTC conditions denoising on the committed prefix of the outgoing chunk~\cite{black2025rtc}. Standard 30k-step $\pi_{0.5}$ checkpoints run in inference-time \emph{Guided} mode (10-step execution horizon), whereas relative-action variants trained with delay masking run in \emph{Trained} mode (20-step horizon, up to 15-step training delay) with prefix re-anchoring against current joint states.
+  \item \textbf{Warmup latency lock fix:} The server's latency tracker originally took the global all-time maximum delay, letting the initial 6.27\,s CUDA warmup lock delay compensation at 15 steps ($0.50$\,s) for the entire session. Overriding delay compensation to 6 steps ($\approx 0.20$\,s) restores accurate steady-state alignment.
+\end{enumerate}
+
+\section{Evaluation Protocol and Real-Robot Results}
+\label{sec:eval}
+
+\subsection{How Evaluation Was Conducted}
+
+All physical rollouts follow a uniform protocol: 30\,s episode limit, 10\,s operator reset, 30\,Hz control, and $5^\circ$ per-tick joint delta clamping. Each core configuration targets 20 episodes, combining vetted legacy rollouts and December backfill runs recorded under identical workspace geometry. Performance is measured with two complementary metrics and 95\% Wilson confidence intervals~\cite{wilson1927probable}:
+\begin{enumerate}
+  \item \textbf{Grasp Hold $\ge 2.0$\,s (automatic):} Computed from state-action logs as the longest contiguous window where the policy commands full closure (\texttt{action[:, 5] < 8}) while the physical jaw remains propped open by a captured earbud (\texttt{state[:, 5] >= 8}).
+  \item \textbf{Verified Placement (manual video inspection):} Synchronized \texttt{front} and \texttt{wrist} videos are reviewed frame-by-frame to confirm that an earbud lands inside the open charging case and stays seated through episode end.
+\end{enumerate}
+
+\begin{table}[t]
+  \centering
+  \caption{\textbf{Aligned 20-episode real-robot benchmark across all 8 completed configurations (160 episodes total).} Configurations \texttt{02} and \texttt{03} use their chronological first 20 of 26 and 27 recorded episodes, respectively. All episodes with \texttt{Hold $\ge 2.0$\,s} and all 20 episodes of \texttt{06}--\texttt{07} were manually video-inspected; remaining episodes had \texttt{max\_hold $\le 0.83$\,s} (0 placements). Intervals denote 95\% Wilson bounds~\cite{wilson1927probable}.}
+  \label{tab:ablation}
+  \footnotesize
+  \setlength{\tabcolsep}{4.2pt}
+  \begin{tabular}{@{}llccccc@{}}
+    \toprule
+    \textbf{ID} & \textbf{Model / Configuration} & \textbf{Eps (Leg+New)} & \textbf{Hold $\ge 2$\,s (95\% CI)} & \textbf{Leg / New Hold} & \textbf{Placement ($n=20$)} & \textbf{Eff.\ FPS} \\
+    \midrule
+    01 & ACT $\cdot$ \texttt{v2} (raw, uncleaned) & 20 (11+9) & 0/20 (0\%, 0--16\%) & 0/11 / 0/9 & 0/20 (0\%, 0--16\%) & 29.6 \\
+    02 & ACT $\cdot$ \texttt{v2} (+ glitch repair) & 20 (15+5) & 1/20 (5\%, 1--24\%) & 1/15 / 0/5 & 0/20 (0\%, 0--16\%) & 29.6 \\
+    03 & ACT $\cdot$ \texttt{v2} (+ chunk 100$\rightarrow$50) & 20 (12+8) & 2/20 (10\%, 3--30\%) & 1/12 / 1/8 & 0/20 (0\%, 0--16\%) & 29.1 \\
+    04 & ACT $\cdot$ \texttt{v2} (+ GreenAug) & 20 (4+16) & 2/20 (10\%, 3--30\%) & 0/4 / 2/16 & 0/20 (0\%, 0--16\%) & 29.5 \\
+    05 & SmolVLA $\cdot$ \texttt{v2} & 20 (3+17) & 1/20 (5\%, 1--24\%) & 0/3 / 1/17 & 0/20 (0\%, 0--16\%) & 21.7 \\
+    06 & $\pi_{0.5}$ $\cdot$ \texttt{v2} (clean, guided RTC) & 20 (6+14) & 7/20 (35\%, 18--57\%) & 4/6 / 3/14 & 0/20 (0\%, 0--16\%) & 25.6 \\
+    \rowcolor{openaiTeal!9}
+    \textbf{07} & \textbf{ACT $\cdot$ \texttt{v1+v2} (1.7$\times$ data, clean)} & \textbf{20 (10+10)} & \textbf{7/20 (35\%, 18--57\%)} & \textbf{3/10 / 4/10} & \textbf{4/20 (20\%, 8--42\%)} & \textbf{29.6} \\
+    08 & ACT $\cdot$ \texttt{v1+v2} (shifted front cam) & 20 (19+1) & 6/20 (30\%, 15--52\%) & 6/19 / 0/1 & 1/20 (5\%, 1--24\%) & 29.5 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=0.96\linewidth]{fig3_ablation_chart.pdf}
+  \caption{\textbf{Aligned 20-episode real-robot ablation summary ($n=20$ per model).} \texttt{07 ACT v1+v2} ties $\pi_{0.5}$ on grasp hold (7/20 = 35\%) while achieving the only consistent case placements (4/20 = 20\%, plus 1/20 = 5\% under camera shift in \texttt{08}). Error bars denote 95\% Wilson confidence intervals.}
+  \label{fig:ablation}
+\end{figure}
+
+\subsection{Real-Robot Results}
+
+Table~\ref{tab:ablation} and Figure~\ref{fig:ablation} summarize all 8 aligned 20-episode evaluations (160 core episodes within 220 total recorded rollouts):
+\begin{enumerate}
+  \item \textbf{Single-session \texttt{v2} ACT improves slightly with cleaning, but fails insertion:} Glitch repair (\texttt{02}: 1/20 hold vs.\ raw \texttt{01}: 0/20), chunk shortening (\texttt{03}: 2/20), and GreenAug (\texttt{04}: 2/20) modestly raise grasp rates, yet every \texttt{v2}-only configuration finishes at 0/20 placements.
+  \item \textbf{Multi-session \texttt{v1+v2} ACT delivers the best physical performance:} \texttt{07} (\texttt{ACT v1+v2}) achieves \textbf{7/20 (35\%)} grasp holds and \textbf{4/20 (20\%)} verified case placements (Fig.~\ref{fig:sequence}). Under physical overhead camera displacement (\texttt{08}), it retains \textbf{6/20 (30\%)} holds and \textbf{1/20 (5\%)} placement.
+  \item \textbf{$\pi_{0.5}$ matches ACT on grasp hold but fails placement:} After initial optimism on the first 6 trials (4/6 holds), full 20-episode evaluation of \texttt{06} stabilized at \textbf{7/20 (35\%)} holds and \textbf{0/20 (0\%)} placements due to premature mid-air releases.
+  \item \textbf{SmolVLA and preliminary / supplementary runs:} SmolVLA (\texttt{05}) reached \textbf{1/20 (5\%)} holds and \textbf{0/20 (0\%)} placements at 21.7\,Hz effective FPS. Across smaller partial runs outside the 20-episode cohort, preliminary Diffusion Policy (0/3 holds at 25.4\,Hz), shifted-camera $\pi_{0.5}$ (0/3), \texttt{GreenAug c50} (1/4), \texttt{GreenMix p6 c50} (3/10), relative-action $\pi_{0.5}$ (2/12), and \texttt{VLA+RL} $\pi_{0.5}$ (1/5) did not complete full 20-episode testing.
+\end{enumerate}
+
+Notably, offline open-loop MAE did not predict physical success: on \texttt{v2} demonstrations, \texttt{ACT v2} attained lower offline error ($1.84^\circ$ approach, $1.50^\circ$ grasp) than \texttt{ACT v1+v2} ($2.14^\circ$, $1.84^\circ$), and Diffusion Policy reduced horizon-32 training error from $4.15^\circ$ (10k steps) to $0.96^\circ$ (40k steps). In closed-loop execution, however, the pose and camera diversity of \texttt{v1+v2} proved decisive.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=0.90\linewidth]{fig4_success_sequence.jpg}
+  \caption{\textbf{Verified closed-loop insertion by \texttt{07 ACT v1+v2} (\texttt{ep5}).} Top row: \texttt{front} camera (repaired); bottom row: \texttt{wrist} camera. The arm approaches ($t=3.0$\,s), grasps the earbud ($t=6.7$\,s), transports it over the open case ($t=10.0$\,s), and seats it inside the slot ($t=11.0$\,s), illuminating the charging LED.}
+  \label{fig:sequence}
+\end{figure}
+
+\section{Conclusion and Limitations}
+\label{sec:conclusion}
+
+Combining multi-session teleoperation data (\texttt{v1+v2}) with deterministic frame/pause preprocessing and real-time MPS control fixes yielded consistent physical earbud grasping (\textbf{35\%}) and repeatable case insertion (\textbf{20\%}) on a 6-DoF SO-101 arm, outperforming single-session ACT, SmolVLA, and $\pi_{0.5}$ with Async + RTC.
+
+Three limitations govern current performance: (1) placement remains at 20\% (95\% CI 8--42\%) due to $\approx 25$\,px visual targets and dark rubber jaw pads mimicking earbuds in wrist views; (2) demonstrations follow one dominant left-to-right layout without miss-recovery trajectories; and (3) Diffusion Policy and shifted-camera $\pi_{0.5}$ remain limited to $n=3$ preliminary trials pending faster Diffusion inference and full 20-episode evaluation.
+
+\bibliographystyle{unsrt}
+\bibliography{refs}
+
+\end{document}

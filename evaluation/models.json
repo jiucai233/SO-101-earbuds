@@ -1,0 +1,242 @@
+{
+  "_doc": "20-episode real-robot ablation registry. Local checkpoints are relative to the repo root; remote ones are absolute paths on `ssh lab` (the policy server loads whatever path the client sends). Edit `common` to change robot/client settings for every entry at once.",
+  "common": {
+    "task": "put the earbuds back to the case",
+    "num_episodes": 20,
+    "episode_time_s": 30,
+    "reset_time_s": 10,
+    "robot_args": [
+      "--robot.type=so101_follower",
+      "--robot.id=follower",
+      "--robot.max_relative_target=5",
+      "--robot.cameras={front: {type: opencv, index_or_path: 0, width: 640, height: 480, fps: 30}, wrist: {type: opencv, index_or_path: 1, width: 640, height: 480, fps: 30}}"
+    ],
+    "local_args": [
+      "--strategy.type=episodic",
+      "--device=mps",
+      "--policy.device=mps",
+      "--display_data=false",
+      "--dataset.streaming_encoding=true",
+      "--dataset.encoder_threads=2",
+      "--dataset.push_to_hub=false"
+    ],
+    "client_args": [
+      "--policy_type=pi05",
+      "--policy_device=cuda",
+      "--actions_per_chunk=50",
+      "--chunk_size_threshold=0.6",
+      "--aggregate_fn_name=latest_only"
+    ],
+    "lab_repo": "~/lerobot",
+    "server_base_args": ["--host=127.0.0.1", "--fps=30"]
+  },
+  "models": [
+    {
+      "id": "01_act_v3_raw",
+      "label": "ACT · v3 (정제 없음)",
+      "policy": "act",
+      "mode": "local",
+      "checkpoint": "outputs/train/act_so101_earbuds_v3/checkpoints/last/pretrained_model",
+      "extra_args": [],
+      "legacy_datasets": [
+        "rollout_act_earbuds_v3_20261030_233641",
+        "rollout_act_earbuds_v3_20261030_234538",
+        "rollout_act_earbuds_v3_20261031_000602",
+        "rollout_act_earbuds_v3_te_20261103_043524",
+        "rollout_act_v3trim_80k_noTE_20261106_095350",
+        "rollout_act_v3trim_80k_noTE_20261106_095635",
+        "rollout_act_v3trim_leadertest_20261105_190606",
+        "rollout_act_v3trim_noTE_20261105_191650"
+      ]
+    },
+    {
+      "id": "02_act_v3_clean",
+      "label": "ACT · v3 (+ 깨진 프레임 복구)",
+      "policy": "act",
+      "mode": "local",
+      "checkpoint": "outputs/train/act_so101_earbuds_v3_clean/checkpoints/080000/pretrained_model",
+      "extra_args": [],
+      "legacy_datasets": [
+        "rollout_clean_80k_20261107_111344",
+        "rollout_clean_80k_20261107_113025",
+        "rollout_clean_80k_20261107_115207"
+      ]
+    },
+    {
+      "id": "03_act_v3_clean_c50",
+      "label": "ACT · v3 (+ 청크 100→50)",
+      "policy": "act",
+      "mode": "local",
+      "checkpoint": "outputs/train/act_so101_earbuds_v3_clean_c50/checkpoints/080000/pretrained_model",
+      "extra_args": [],
+      "legacy_datasets": [
+        "rollout_clean_c50_50k_20261107_162742",
+        "rollout_clean_c50_80k_20261107_161438",
+        "rollout_clean_c50_80k_20261107_161656"
+      ]
+    },
+    {
+      "id": "04_act_v3_greenaug",
+      "label": "ACT · v3 (+ GreenAug)",
+      "policy": "act",
+      "mode": "local",
+      "checkpoint": "outputs/train/act_so101_earbuds_v3_greenaug/checkpoints/080000/pretrained_model",
+      "extra_args": [],
+      "legacy_datasets": [
+        "rollout_greenaug_80k_20261107_105919",
+        "rollout_greenaug_80k_20261107_110209"
+      ]
+    },
+    {
+      "id": "04b_act_v3_greenaug_c50",
+      "label": "ACT · v3 (+ GreenAug, 청크 50)",
+      "policy": "act",
+      "mode": "local",
+      "checkpoint": "outputs/train/act_so101_earbuds_v3_greenaug_c50/checkpoints/080000/pretrained_model",
+      "extra_args": [],
+      "optional": true,
+      "legacy_datasets": [
+        "rollout_act_v3_greenaug_c50_te_20261206_002957",
+        "rollout_act_v3_greenaug_c50_te_20261206_003512"
+      ]
+    },
+    {
+      "id": "04c_act_v3_greenmix_p6_c50",
+      "label": "ACT · v3 (+ GreenMix p6, 청크 50)",
+      "policy": "act",
+      "mode": "local",
+      "checkpoint": "outputs/train/act_so101_earbuds_v3_greenmix_p6_c50/checkpoints/080000/pretrained_model",
+      "extra_args": [],
+      "optional": true,
+      "legacy_datasets": [
+        "rollout_act_v3_greenmix_p6_80k_20261206_215752",
+        "rollout_act_v3_greenmix_p6_80k_te_20261206_220104",
+        "rollout_act_greenmix_p6_80k_20261208_203753",
+        "rollout_act_greenmix_p6_80k_20261208_211815"
+      ]
+    },
+    {
+      "id": "05_smolvla_v3",
+      "label": "SmolVLA · v3",
+      "policy": "smolvla",
+      "mode": "local",
+      "checkpoint": "outputs/train/smolvla_earbuds_v3/checkpoints/last/pretrained_model",
+      "extra_args": [
+        "--rename_map={\"observation.images.front\": \"observation.images.camera1\", \"observation.images.wrist\": \"observation.images.camera2\"}"
+      ],
+      "legacy_datasets": [
+        "rollout_smolvla_earbuds_v3_20261101_055326",
+        "rollout_smolvla_earbuds_v3_20261101_060827"
+      ]
+    },
+    {
+      "id": "06_pi05_v3_clean",
+      "label": "π0.5 · v3 (정제 데이터)",
+      "policy": "pi05",
+      "mode": "remote",
+      "checkpoint": "/home/imshen19/lerobot/outputs/train/pi05_so101_earbuds_v3_clean/checkpoints/last/pretrained_model",
+      "server_args": ["--rtc=true", "--rtc_mode=guided", "--rtc_execution_horizon=10", "--rtc_fixed_delay=6"],
+      "alt_server_args": ["--rtc=false"],
+      "note": "rtc_training_max_delay=0 -> trained mode not allowed; guided or rtc=false only",
+      "legacy_datasets": [
+        "rollout_pi05_30k_20261108_101238",
+        "rollout_pi05_30k_20261108_102114",
+        "rollout_pi05_v3_30k_recheck_20261120_103655"
+      ]
+    },
+    {
+      "id": "07_act_v23_clean",
+      "label": "ACT · v2+v3 (데이터 1.7배)",
+      "policy": "act",
+      "mode": "local",
+      "checkpoint": "outputs/train/act_so101_earbuds_v23_clean/checkpoints/080000/pretrained_model",
+      "extra_args": [],
+      "legacy_datasets": [
+        "rollout_v23_80k_aligned_20261120_104643"
+      ]
+    },
+    {
+      "id": "08_act_v23_camshift",
+      "label": "ACT · v2+v3 (카메라 위치 변경)",
+      "policy": "act",
+      "mode": "local",
+      "checkpoint": "outputs/train/act_so101_earbuds_v23_clean/checkpoints/080000/pretrained_model",
+      "extra_args": [],
+      "note": "same checkpoint as 07; physically move the front camera before running",
+      "legacy_datasets": [
+        "rollout_v23_80k_20261119_192911",
+        "rollout_v23_80k_20261119_194340"
+      ]
+    },
+    {
+      "id": "09_pi05_v23_camshift",
+      "label": "π0.5 · v2+v3 (카메라 위치 변경)",
+      "policy": "pi05",
+      "mode": "remote",
+      "checkpoint": "/home/imshen19/lerobot/outputs/train/pi05_so101_earbuds_v23_clean/checkpoints/last/pretrained_model",
+      "server_args": ["--rtc=true", "--rtc_mode=guided", "--rtc_execution_horizon=10", "--rtc_fixed_delay=6"],
+      "alt_server_args": ["--rtc=false"],
+      "note": "physically move the front camera before running (same setup as 08); rtc_training_max_delay=0",
+      "legacy_datasets": [
+        "rollout_pi05_v23_30k_20261120_103311"
+      ]
+    },
+    {
+      "id": "10a_pi05_v3_arro",
+      "label": "π0.5 · v3 (ARRO)",
+      "policy": "pi05",
+      "mode": "remote",
+      "checkpoint": "/home/imshen19/lerobot/outputs/train/pi05_so101_earbuds_v3_arro/checkpoints/last/pretrained_model",
+      "server_args": ["--rtc=true", "--rtc_mode=guided", "--rtc_execution_horizon=10", "--rtc_fixed_delay=6"],
+      "alt_server_args": ["--rtc=false"],
+      "note": "rtc_training_max_delay=0"
+    },
+    {
+      "id": "10b_pi05_v3_greenaug",
+      "label": "π0.5 · v3 (GreenAug)",
+      "policy": "pi05",
+      "mode": "remote",
+      "checkpoint": "/home/imshen19/lerobot/outputs/train/pi05_so101_earbuds_v3_greenaug/checkpoints/last/pretrained_model",
+      "server_args": ["--rtc=true", "--rtc_mode=guided", "--rtc_execution_horizon=10", "--rtc_fixed_delay=6"],
+      "alt_server_args": ["--rtc=false"],
+      "note": "rtc_training_max_delay=0"
+    },
+    {
+      "id": "10c_pi05_hqfang_rel",
+      "label": "π0.5 · v3 (hqfang rel 15k)",
+      "policy": "pi05",
+      "mode": "remote",
+      "checkpoint": "/home/imshen19/lerobot/outputs/train/pi05_so101_earbuds_v3_greenmix_p6_rel_hqfang/checkpoints/015000/pretrained_model",
+      "server_args": ["--rtc=true", "--rtc_mode=trained", "--rtc_execution_horizon=20", "--rtc_fixed_delay=6"],
+      "note": "use_relative_actions=true, rtc_training_max_delay=15",
+      "optional": true,
+      "legacy_datasets": [
+        "rollout_pi05_hqfang_rel_15k_20261208_195514",
+        "rollout_pi05_hqfang_rel_15k_20261208_200914"
+      ]
+    },
+    {
+      "id": "10d_pi05_vla_rl",
+      "label": "π0.5 · VLA+RL 4k",
+      "policy": "pi05",
+      "mode": "remote",
+      "checkpoint": "/home/imshen19/data/vla_rl_runs/pi05_hqfang_vla_rl/checkpoints/004000/pretrained_model",
+      "server_args": ["--rtc=true", "--rtc_mode=trained", "--rtc_execution_horizon=20", "--rtc_fixed_delay=6"],
+      "note": "rtc_training_max_delay=15",
+      "optional": true,
+      "legacy_datasets": [
+        "rollout_pi05_hqfang_vla_rl_4k_20261208_202622",
+        "rollout_pi05_hqfang_vla_rl_4k_20261208_203125"
+      ]
+    },
+    {
+      "id": "11_diffusion_v3",
+      "label": "Diffusion · v3 (DDIM 16)",
+      "policy": "diffusion",
+      "mode": "local",
+      "checkpoint_auto": "outputs/train/diffusion_so101_earbuds_v3/checkpoints",
+      "extra_args": [],
+      "note": "Ticket-008; resolves `last` or the highest numbered step that has pretrained_model/model.safetensors"
+    }
+  ]
+}

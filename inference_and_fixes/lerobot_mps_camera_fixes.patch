@@ -1,0 +1,452 @@
+diff --git a/src/lerobot/cameras/opencv/camera_opencv.py b/src/lerobot/cameras/opencv/camera_opencv.py
+index c991da53..7a10a463 100644
+--- a/src/lerobot/cameras/opencv/camera_opencv.py
++++ b/src/lerobot/cameras/opencv/camera_opencv.py
+@@ -589,16 +589,21 @@ class OpenCVCamera(Camera):
+         memory buffer. The frame may be stale,
+         meaning it could have been captured a while ago (hanging camera scenario e.g.).
+ 
++        A brief capture stall (e.g. CPU contention while video encoding) only blocks: when the
++        latest frame is too old, this waits up to another `max_age_ms` for a fresh one before
++        giving up, so a dead camera still fails within `2 * max_age_ms`.
++
+         Returns:
+             NDArray[Any]: The frame image (numpy array).
+ 
+         Raises:
+-            TimeoutError: If the latest frame is older than `max_age_ms`.
++            TimeoutError: If no frame younger than `max_age_ms` arrives within the grace window.
+             DeviceNotConnectedError: If the camera is not connected.
+             RuntimeError: If the camera is connected but has not captured any frames yet.
+         """
+ 
+-        if self.thread is None or not self.thread.is_alive():
++        thread = self.thread
++        if thread is None or not thread.is_alive():
+             raise RuntimeError(f"{self} read thread is not running.")
+ 
+         with self.frame_lock:
+@@ -610,9 +615,22 @@ class OpenCVCamera(Camera):
+ 
+         age_ms = (time.perf_counter() - timestamp) * 1e3
+         if age_ms > max_age_ms:
+-            raise TimeoutError(
+-                f"{self} latest frame is too old: {age_ms:.1f} ms (max allowed: {max_age_ms} ms)."
+-            )
++            stale_ms = age_ms
++            deadline = time.perf_counter() + max_age_ms / 1e3
++            while age_ms > max_age_ms and time.perf_counter() < deadline and thread.is_alive():
++                time.sleep(0.002)
++                with self.frame_lock:
++                    frame = self.latest_frame
++                    timestamp = self.latest_timestamp
++                if frame is None or timestamp is None:
++                    raise RuntimeError(f"{self} read thread stopped while waiting for a fresh frame.")
++                age_ms = (time.perf_counter() - timestamp) * 1e3
++            if age_ms > max_age_ms:
++                raise TimeoutError(
++                    f"{self} latest frame is too old: {age_ms:.1f} ms (max allowed: {max_age_ms} ms, "
++                    f"no fresh frame within a further {max_age_ms} ms grace)."
++                )
++            logger.warning(f"{self} recovered from a {stale_ms:.1f} ms capture stall (max {max_age_ms} ms).")
+ 
+         return frame
+ 
+diff --git a/src/lerobot/rollout/inference/sync.py b/src/lerobot/rollout/inference/sync.py
+index 7ca61466..c37231fb 100644
+--- a/src/lerobot/rollout/inference/sync.py
++++ b/src/lerobot/rollout/inference/sync.py
+@@ -60,6 +60,8 @@ class SyncInferenceEngine(InferenceEngine):
+         self._ordered_action_keys = ordered_action_keys
+         self._device = torch.device(device or "cpu")
+         self._robot_type = robot_type
++        # Last preprocessed observation, handed back to ``select_action`` on pop-only ticks.
++        self._last_observation: dict | None = None
+         logger.info(
+             "SyncInferenceEngine initialized (device=%s, action_keys=%d)",
+             self._device,
+@@ -80,6 +82,7 @@ class SyncInferenceEngine(InferenceEngine):
+         self._policy.reset()
+         self._preprocessor.reset()
+         self._postprocessor.reset()
++        self._last_observation = None
+         # The policy was just reset, so a pending task change has nothing stale to flush.
+         self._discard_task_change()
+ 
+@@ -87,16 +90,19 @@ class SyncInferenceEngine(InferenceEngine):
+         """Run the full inference pipeline on ``obs_frame`` and return an action tensor."""
+         if obs_frame is None:
+             return None
+-        # Shallow copy is intentional: the caller (`send_next_action`) builds
+-        # ``obs_frame`` fresh per tick via ``build_dataset_frame``, so the
+-        # tensor/array values are not shared with any other reader.
+-        observation = copy(obs_frame)
+         autocast_ctx = (
+             torch.autocast(device_type=self._device.type)
+             if self._device.type == "cuda" and self._policy.config.use_amp
+             else nullcontext()
+         )
+         task, task_changed = self._take_task()
++        # Pop-only tick: the policy will just pop its next queued action without reading the
++        # observation, so skip the image conversion, host->device copy and preprocessing.
++        pop_only = (
++            not task_changed
++            and self._policy.count_queued_actions() > 0
++            and not self._needs_every_observation()
++        )
+         with torch.inference_mode(), autocast_ctx:
+             if task_changed:
+                 # Chunking policies queue actions computed under the previous instruction,
+@@ -104,8 +110,17 @@ class SyncInferenceEngine(InferenceEngine):
+                 # than ``policy.reset``: observation history and other episode state stay.
+                 logger.info("Task changed to '%s' — dropping precomputed actions", task)
+                 self._policy.drop_queued_actions()
+-            observation = prepare_observation_for_inference(observation, self._device, task, self._robot_type)
+-            observation = self._preprocessor(observation)
++            if pop_only and self._last_observation is not None:
++                observation = self._last_observation
++            else:
++                # Shallow copy is intentional: the caller (`send_next_action`) builds
++                # ``obs_frame`` fresh per tick via ``build_dataset_frame``, so the
++                # tensor/array values are not shared with any other reader.
++                observation = prepare_observation_for_inference(
++                    copy(obs_frame), self._device, task, self._robot_type
++                )
++                observation = self._preprocessor(observation)
++                self._last_observation = observation
+             action = self._policy.select_action(observation)
+             action = self._postprocessor(action)
+         action_tensor = action.squeeze(0).cpu()
+@@ -116,6 +131,20 @@ class SyncInferenceEngine(InferenceEngine):
+         # Policy's own dimension order — the order ``send_next_action`` labels it with.
+         return action_tensor
+ 
++    def _needs_every_observation(self) -> bool:
++        """Whether the policy consumes each observation even while serving queued actions.
++
++        True for observation-history queues (``n_obs_steps > 1``, e.g. Diffusion), temporal
++        ensembling (a fresh chunk every tick) and pi05's visual/proprioceptive memory buffers.
++        """
++        config = self._policy.config
++        return (
++            getattr(config, "n_obs_steps", 1) > 1
++            or getattr(config, "temporal_ensemble_coeff", None) is not None
++            or bool(getattr(config, "use_visual_memory", False))
++            or bool(getattr(config, "use_proprioceptive_memory", False))
++        )
++
+     # ------------------------------------------------------------------
+     # Text queries
+     # ------------------------------------------------------------------
+diff --git a/src/lerobot/rollout/strategies/core.py b/src/lerobot/rollout/strategies/core.py
+index 73c6f898..e14d006d 100644
+--- a/src/lerobot/rollout/strategies/core.py
++++ b/src/lerobot/rollout/strategies/core.py
+@@ -248,6 +248,15 @@ class RolloutStrategy(abc.ABC):
+                     interp[k] = current_pos[k] * (1 - t) + target[k] * t
+                 robot.send_action(interp)
+                 precise_sleep(1 / fps)
++            # The servos lag the interpolation, and max_relative_target clips each goal to a few degrees from the
++            # present position, so the arm can stop short when the interpolation ends. Keep commanding the target
++            # until every joint is within 2 degrees (at most 3 s more).
++            for _ in range(3 * fps):
++                present = robot.get_observation()
++                if max(abs(present[k] - target[k]) for k in current_pos) < 2.0:
++                    break
++                robot.send_action({k: target[k] for k in current_pos})
++                precise_sleep(1 / fps)
+         except Exception as e:
+             logger.warning("Could not return to initial position: %s", e)
+             return False
+diff --git a/src/lerobot/rollout/strategies/episodic.py b/src/lerobot/rollout/strategies/episodic.py
+index 00b52d28..a3f2fdeb 100644
+--- a/src/lerobot/rollout/strategies/episodic.py
++++ b/src/lerobot/rollout/strategies/episodic.py
+@@ -321,9 +321,10 @@ class EpisodicStrategy(RolloutStrategy):
+             if ctx.runtime.shutdown_event.is_set():
+                 break
+ 
+-            obs = robot.get_observation()
+-
++            # Without a teleop the reset is a pure wait: nothing reads the observation, so don't poll
++            # the cameras (a transient camera stall would otherwise abort the run between episodes).
+             if teleop is not None:
++                obs = robot.get_observation()
+                 act = teleop.get_action()
+                 act_teleop = processors.teleop_action_processor((act, obs))
+                 robot_action = processors.robot_action_processor((act_teleop, obs))
+diff --git a/tests/cameras/test_opencv.py b/tests/cameras/test_opencv.py
+index c8d609f3..cfd5bff1 100644
+--- a/tests/cameras/test_opencv.py
++++ b/tests/cameras/test_opencv.py
+@@ -19,6 +19,8 @@
+ # pytest tests/cameras/test_opencv.py::test_connect
+ # ```
+ 
++import threading
++import time
+ from pathlib import Path
+ from unittest.mock import MagicMock, patch
+ 
+@@ -320,6 +322,59 @@ def test_read_latest_too_old():
+             _ = camera.read_latest(max_age_ms=0)  # immediately too old
+ 
+ 
++def _stall_reads(camera: OpenCVCamera, release: threading.Event) -> threading.Event:
++    """Make the background read loop block in its next hardware read until `release` is set."""
++    stalled = threading.Event()
++    real_read = camera._read_from_hardware
++
++    def stalling_read():
++        stalled.set()
++        release.wait()
++        return real_read()
++
++    camera._read_from_hardware = stalling_read  # type: ignore[method-assign]
++    stalled.wait(timeout=1.0)
++    return stalled
++
++
++def test_read_latest_recovers_from_brief_capture_stall():
++    config = OpenCVCameraConfig(index_or_path=DEFAULT_PNG_FILE_PATH, warmup_s=0)
++
++    with OpenCVCamera(config) as camera:
++        _ = camera.read()
++        release = threading.Event()
++        assert _stall_reads(camera, release).is_set()
++        time.sleep(0.25)  # latest frame is now older than max_age_ms
++        # The capture resumes inside the grace window (like a 518 ms encoder CPU spike).
++        threading.Timer(0.1, release.set).start()
++
++        frame = camera.read_latest(max_age_ms=200)
++
++        assert isinstance(frame, np.ndarray)
++        with camera.frame_lock:
++            assert camera.latest_timestamp is not None
++            assert (time.perf_counter() - camera.latest_timestamp) * 1e3 < 200
++
++
++def test_read_latest_still_fails_on_unrecovered_stall():
++    config = OpenCVCameraConfig(index_or_path=DEFAULT_PNG_FILE_PATH, warmup_s=0)
++
++    with OpenCVCamera(config) as camera:
++        _ = camera.read()
++        release = threading.Event()
++        try:
++            assert _stall_reads(camera, release).is_set()
++            time.sleep(0.25)
++
++            start = time.perf_counter()
++            with pytest.raises(TimeoutError, match="too old"):
++                _ = camera.read_latest(max_age_ms=200)
++            # Fails after one grace window, not hanging indefinitely.
++            assert time.perf_counter() - start < 0.5
++        finally:
++            release.set()
++
++
+ def test_fourcc_configuration():
+     """Test FourCC configuration validation and application."""
+ 
+diff --git a/tests/test_interactive_rollout.py b/tests/test_interactive_rollout.py
+index f43c1f36..4db97f7d 100644
+--- a/tests/test_interactive_rollout.py
++++ b/tests/test_interactive_rollout.py
+@@ -639,6 +639,7 @@ def test_sync_engine_uses_new_task_and_flushes_precomputed_actions():
+ 
+     policy = MagicMock()
+     policy.config.use_amp = False
++    policy.count_queued_actions.return_value = 0  # chunk boundary every tick
+     policy.select_action.return_value = torch.zeros(1, 2)
+ 
+     engine = SyncInferenceEngine(
+diff --git a/tests/test_rollout.py b/tests/test_rollout.py
+index e4b3a190..11e89948 100644
+--- a/tests/test_rollout.py
++++ b/tests/test_rollout.py
+@@ -23,7 +23,7 @@ import threading
+ from pathlib import Path
+ from types import SimpleNamespace
+ from typing import ClassVar
+-from unittest.mock import MagicMock
++from unittest.mock import MagicMock, patch
+ 
+ import pytest
+ import torch
+@@ -1181,6 +1181,50 @@ def test_episodic_records_once_per_interpolation_cycle():
+     assert _recorded_actions(dataset) == [1.0, 2.0, 3.0, 4.0]
+ 
+ 
++@pytest.mark.parametrize("with_teleop", [False, True], ids=["pure_wait", "teleop"])
++def test_episodic_reset_polls_observation_only_when_teleop_drives(with_teleop):
++    from lerobot.rollout import EpisodicStrategyConfig
++    from lerobot.rollout.strategies import EpisodicStrategy
++
++    ctx, _dataset = _make_loop_ctx(fps=200.0, multiplier=1, num_ticks=3)
++    robot = ctx.hardware.robot_wrapper
++    teleop = ctx.hardware.teleop if with_teleop else None
++    if teleop is not None:
++        teleop.get_action.return_value = {"m.pos": 0.0}
++    else:
++        # Without the observation-driven shutdown, end the wait on the third sleep.
++        sleeps = {"n": 0}
++
++        def _sleep(_s):
++            sleeps["n"] += 1
++            if sleeps["n"] >= 3:
++                ctx.runtime.shutdown_event.set()
++
++        robot.get_observation.side_effect = AssertionError("pure-wait reset must not poll the robot")
++
++    strategy = EpisodicStrategy(EpisodicStrategyConfig())
++    kwargs = {
++        "ctx": ctx,
++        "robot": robot,
++        "teleop": teleop,
++        "events": {"exit_early": False},
++        "fps": 200.0,
++        "control_time_s": 10.0,
++        "display_data": False,
++        "display_mode": "rerun",
++        "display_compressed": False,
++    }
++    if teleop is None:
++        with patch("lerobot.rollout.strategies.episodic.precise_sleep", side_effect=_sleep):
++            strategy._reset_loop(**kwargs)
++        robot.get_observation.assert_not_called()
++        robot.send_action.assert_not_called()
++    else:
++        strategy._reset_loop(**kwargs)
++        assert robot.get_observation.call_count == 3
++        assert robot.send_action.call_count == 3
++
++
+ def test_dagger_continuous_records_once_per_interpolation_cycle():
+     from lerobot.rollout import DAggerStrategyConfig
+     from lerobot.rollout.strategies import DAggerStrategy
+@@ -1442,6 +1486,10 @@ def _fake_relative_policy(chunk_rel, n_action_steps):
+     policy = MagicMock()
+     policy.config.use_amp = False
+     policy.config.action_feature_names = list(_REL_ACTION_NAMES)
++    policy.config.n_obs_steps = 1
++    policy.config.temporal_ensemble_coeff = None
++    policy.config.use_visual_memory = False
++    policy.config.use_proprioceptive_memory = False
+     state = {"predict_calls": 0}
+     queue = deque(maxlen=n_action_steps)
+ 
+@@ -1532,3 +1580,114 @@ def test_sync_engine_without_a_relative_step_binds_nothing():
+     policy.config.use_amp = False
+     assert bind_relative_anchor(policy, MagicMock(steps=[])) is None
+     _build_sync_engine(policy, MagicMock(steps=[]), MagicMock())  # must not raise
++
++
++# ---------------------------------------------------------------------------
++# Sync engine: pop-only ticks skip observation preprocessing
++# ---------------------------------------------------------------------------
++
++
++class _CountingPre:
++    """Identity preprocessor that records every observation it is handed."""
++
++    steps: ClassVar[list] = []
++
++    def __init__(self):
++        self.calls: list[dict] = []
++
++    def __call__(self, observation):
++        self.calls.append(observation)
++        return observation
++
++    def reset(self):
++        pass
++
++
++def _queued_policy(n_action_steps, **config):
++    """Chunking fake policy that records the observation passed to every ``select_action``."""
++    chunk = torch.stack([torch.full((_REL_ACTION_DIM,), float(i)) for i in range(n_action_steps)])
++    policy = _fake_relative_policy(chunk, n_action_steps=n_action_steps)
++    for key, value in config.items():
++        setattr(policy.config, key, value)
++    policy.drop_queued_actions.side_effect = policy.reset.side_effect  # both clear the action queue
++    seen: list[dict] = []
++    serve = policy.select_action.side_effect
++
++    def select_action(observation):
++        seen.append(observation)
++        return serve(observation)
++
++    policy.select_action.side_effect = select_action
++    return policy, seen
++
++
++def test_sync_engine_skips_preprocessing_on_pop_only_ticks():
++    n = 4
++    policy, seen = _queued_policy(n)
++    pre = _CountingPre()
++    engine = _build_sync_engine(policy, pre, lambda action: action)
++
++    outputs = [engine.get_action(_obs_frame([float(t)] * _REL_ACTION_DIM)) for t in range(2 * n)]
++
++    # One preprocessed observation per chunk (ticks 0 and n), not per tick.
++    assert [c["observation.state"][0, 0].item() for c in pre.calls] == [0.0, float(n)]
++    assert policy._predict_state["predict_calls"] == 2
++    assert len(seen) == 2 * n  # every tick still pops through select_action
++    for tick, out in enumerate(outputs):
++        torch.testing.assert_close(out, torch.full((_REL_ACTION_DIM,), float(tick % n)))
++
++
++@pytest.mark.parametrize(
++    "config",
++    [
++        {"n_obs_steps": 2},
++        {"temporal_ensemble_coeff": 0.01},
++        {"use_visual_memory": True},
++        {"use_proprioceptive_memory": True},
++    ],
++    ids=["n_obs_steps", "temporal_ensemble", "visual_memory", "proprio_memory"],
++)
++def test_sync_engine_feeds_every_observation_when_policy_needs_history(config):
++    n = 4
++    policy, seen = _queued_policy(n, **config)
++    pre = _CountingPre()
++    engine = _build_sync_engine(policy, pre, lambda action: action)
++
++    for t in range(2 * n):
++        engine.get_action(_obs_frame([float(t)] * _REL_ACTION_DIM))
++
++    # Exact pre-change semantics: a fresh preprocessed observation reaches the policy every tick.
++    assert len(pre.calls) == 2 * n
++    assert [o["observation.state"][0, 0].item() for o in seen] == [float(t) for t in range(2 * n)]
++
++
++def test_sync_engine_task_change_preprocesses_despite_queued_actions():
++    n = 4
++    policy, seen = _queued_policy(n)
++    pre = _CountingPre()
++    engine = _build_sync_engine(policy, pre, lambda action: action)
++
++    engine.get_action(_obs_frame([0.0] * _REL_ACTION_DIM))
++    engine.get_action(_obs_frame([1.0] * _REL_ACTION_DIM))
++    assert len(pre.calls) == 1  # tick 1 was pop-only
++
++    engine.set_task("new task")
++    engine.get_action(_obs_frame([2.0] * _REL_ACTION_DIM))
++
++    assert len(pre.calls) == 2
++    assert seen[-1]["task"] == "new task"
++    assert seen[-1]["observation.state"][0, 0].item() == 2.0
++    assert policy._predict_state["predict_calls"] == 2  # stale chunk dropped, fresh one computed
++
++
++def test_sync_engine_reset_forgets_the_cached_observation():
++    n = 4
++    policy, _seen = _queued_policy(n)
++    pre = _CountingPre()
++    engine = _build_sync_engine(policy, pre, MagicMock(side_effect=lambda action: action))
++
++    engine.get_action(_obs_frame([0.0] * _REL_ACTION_DIM))
++    engine.reset()
++    engine.get_action(_obs_frame([5.0] * _REL_ACTION_DIM))
++
++    assert [c["observation.state"][0, 0].item() for c in pre.calls] == [0.0, 5.0]
