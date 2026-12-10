@@ -119,7 +119,7 @@ We collected two main teleoperation sessions with complementary spatial distribu
   \item \textbf{Dataset \texttt{v1} (33 episodes, 36,609 frames):} Earbuds were placed toward the rear half of the desk with wider initial arm pose variation (\texttt{shoulder\_lift} std $25.4^\circ$). Relative to \texttt{v2}, the overhead \texttt{front} camera was positioned 5--8\,cm differently.
   \item \textbf{Dataset \texttt{v2} (50 episodes, 40,085 frames):} Earbuds were placed in the forward wood-desk area beside a gray mat, with tighter initial pose clustering (\texttt{elbow} std $3.9^\circ$). Because of the uniform single-session setup, most baselines trained solely on \texttt{v2} before testing whether mixing \texttt{v1+v2} (83 episodes) improved physical robustness.
 \end{itemize}
-\noindent\textbf{Data availability.} Both raw sessions and the cleaned \texttt{v2} set are public on the Hugging Face Hub: \url{https://huggingface.co/datasets/jiucai233/so101_earbuds_v1}, \url{https://huggingface.co/datasets/jiucai233/so101_earbuds_v2}, and \url{https://huggingface.co/datasets/jiucai233/so101_earbuds_v2_clean_p6}; \texttt{v1+v2} is rebuilt by merging the two cleaned sessions.
+\noindent\textbf{Data availability.} Both raw sessions and the cleaned \texttt{v2} set are public on the Hugging Face Hub: \url{https://huggingface.co/datasets/jiucai233/so101_earbuds_v1}, \url{https://huggingface.co/datasets/jiucai233/so101_earbuds_v2}, and \url{https://huggingface.co/datasets/jiucai233/so101_earbuds_v2_clean_p6}; \texttt{v1+v2} is rebuilt by merging the two cleaned sessions. The best ACT policy (\texttt{07}) is released at \url{https://huggingface.co/jiucai233/act_so101_earbuds_v1v2}.
 
 \section{Data Preprocessing}
 \label{sec:preprocess}

@@ -190,6 +190,8 @@ uv run lerobot-train \
 ## 5. Real-Robot Deployment & Evaluation
 
 ### Local Synchronous Execution (ACT, SmolVLA, Diffusion on MPS)
+To skip training, the evaluated ACT `v1+v2` checkpoint is on the Hub: replace the `--policy.path` below with `--policy.path=jiucai233/act_so101_earbuds_v1v2` (https://huggingface.co/jiucai233/act_so101_earbuds_v1v2).
+
 Note: `lerobot-rollout` requires `--dataset.repo_id` to start with `rollout_`.
 
 ```bash
