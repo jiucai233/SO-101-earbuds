@@ -134,7 +134,7 @@ Raw teleoperation recordings contain idle boundary pauses, corrupted USB camera 
   \end{equation}
   where $\Delta_b(i,j)$ is the mean absolute intensity difference in band $b$. Frames exceeding $S(t) > 25$ gray levels are replaced per camera with the nearest clean frame while leaving state and action trajectories unchanged.
 
-  \item \textbf{Post-grasp pause capping (\texttt{p6}):} Kinematic analysis of \texttt{v2} shows teleoperators paused for 16--20 frames after closing the gripper before lifting. Because single-frame policies ($n_{\text{obs}}=1$) stall when replanning inside zero-motion plateaus, we cap contiguous near-static segments ($\max_j |a_{t,j}-a_{t-1,j}| < 0.4^\circ$) to 6 frames ($0.2$\,s), reducing \texttt{v2} from 33,046 to 27,200 frames while preserving gripper settling.
+  \item \textbf{Post-grasp pause capping (\texttt{p6}):} Kinematic analysis of \texttt{v2} shows teleoperators paused for 16--20 frames after closing the gripper before lifting. Because single-frame policies ($n_{\text{obs}}=1$) stall when replanning inside zero-motion plateaus, we cap contiguous near-static segments ($\max_j |a_{t,j}-a_{\text{anchor},j}| < 1.2^\circ$) to 6 frames ($0.2$\,s), reducing \texttt{v2} from 33,046 to 27,200 frames while preserving gripper settling.
 \end{enumerate}
 
 We also evaluated background replacement on \texttt{v2} using SAM~2 foreground masks~\cite{ravi2025sam2} with either neutral masking (ARRO) or Describable Textures Dataset~\cite{cimpoi2014describing} backgrounds during training (GreenAug / GreenMix~\texttt{p6}). Because neither yielded any verified case placements, our primary analysis focuses on cleaned real demonstrations (\texttt{v2} vs.\ \texttt{v1+v2}).

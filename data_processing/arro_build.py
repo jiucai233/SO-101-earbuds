@@ -21,7 +21,7 @@ from lerobot.datasets import LeRobotDataset
 
 CAMS = ["observation.images.front", "observation.images.wrist"]
 USER_KEYS = ["action", "observation.state", *CAMS]
-DRIVE_MASKS = Path.home() / "Library/CloudStorage/GoogleDrive-imshen19@gmail.com/My Drive/lerobot/arro_masks"
+DRIVE_MASKS = Path("masks")
 
 
 def load_masks(path: Path) -> np.ndarray:
@@ -125,7 +125,7 @@ def main() -> None:
     p.add_argument("--glitches", help="json from glitch_detect.py; bad frames are replaced by the nearest good one")
     p.add_argument("--pause_cap", type=int, default=0, help="max consecutive stationary frames kept per pause (0 = off)")
     p.add_argument("--pause_thresh", type=float, default=1.2, help="degrees from pause anchor to count as moving again")
-    p.add_argument("--preview", default=str(Path.home() / "Desktop/arro_dataset_preview.jpg"))
+    p.add_argument("--preview", default="arro_dataset_preview.jpg")
     args = p.parse_args()
 
     rng = np.random.default_rng(args.seed)

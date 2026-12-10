@@ -10,3 +10,4 @@ __pycache__/
 *.out
 *.synctex.gz
 preview_pages/
+report/figures/_scratch/

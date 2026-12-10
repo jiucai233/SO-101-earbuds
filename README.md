@@ -63,7 +63,7 @@ $$S(t) = \max_{d,\; k=t-a}\; \max_{b \in \{1..15\}} \left( \min\big(\Delta_b(a, 
 
 where $\Delta_b(i,j)$ is the mean absolute intensity difference in band $b$. Frames exceeding $S(t) > 25$ gray levels are replaced per camera with the nearest clean frame while leaving state and action trajectories unchanged.
 
-3. **Post-grasp pause capping (`p6`):** Kinematic analysis of `v2` shows teleoperators paused for 16–20 frames after closing the gripper before lifting. Because single-frame policies ($n_{\text{obs}} = 1$) stall when replanning inside zero-motion plateaus, we cap contiguous near-static segments ($\max_j |a_{t,j} - a_{t-1,j}| < 0.4^\circ$) to 6 frames (0.2 s), reducing `v2` from 33,046 to 27,200 frames while preserving gripper settling.
+3. **Post-grasp pause capping (`p6`):** Kinematic analysis of `v2` shows teleoperators paused for 16–20 frames after closing the gripper before lifting. Because single-frame policies ($n_{\text{obs}} = 1$) stall when replanning inside zero-motion plateaus, `arro_build.py --pause_cap 6` caps contiguous near-static segments ($\max_j |a_{t,j} - a_{\text{anchor},j}| < 1.2^\circ$) to 6 frames (0.2 s), reducing `v2` from 33,046 to 27,200 frames while preserving gripper settling.
 
 We also evaluated background replacement on `v2` using SAM 2 foreground masks [7] with either neutral masking (ARRO) or Describable Textures Dataset [8] backgrounds during training (GreenAug / GreenMix `p6`). Because neither yielded any verified case placements, our primary analysis focuses on cleaned real demonstrations (`v2` vs. `v1+v2`).
 
@@ -192,8 +192,9 @@ SO-101-earbuds/
 ├── data_processing/
 │   ├── preprocess_dataset.py                  # Idle trimming + 15-band USB glitch repair
 │   ├── glitch_detect.py                       # Band-based UVC frame tear scoring
-│   ├── trim_dataset.py                        # Episode boundary + pause capping (p6)
-│   └── arro_sam2.py, arro_build.py, align_camera.py
+│   ├── trim_dataset.py                        # Episode start/end boundary trimming
+│   ├── arro_build.py                          # Pause capping (p6) + optional ARRO/GreenAug build
+│   └── arro_sam2.py, arro_prompts.json, align_camera.py, export_rollout_clips.py
 ├── training/
 │   ├── train_commands.md                      # Exact setup, links, training & rollout commands
 │   ├── run_act_v3_greenmix_p6.sh
@@ -205,7 +206,7 @@ SO-101-earbuds/
 └── evaluation/
     ├── run_ablation.py                        # Automated rollout runner
     ├── score_ablation.py                      # Automatic Hold >= 2s + manual video labeling
-    ├── registry.py, models.json, labels.json, scores.csv, summary.md
+    └── registry.py, models.json, labels.json, runs.jsonl, scores.csv, summary.md
 ```
 
 See [`training/train_commands.md`](training/train_commands.md) for step-by-step commands to apply the LeRobot patch, fetch base weights from Hugging Face, preprocess recordings, train policies, launch Async + RTC serving, and reproduce the 20-episode evaluation.

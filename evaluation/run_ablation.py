@@ -33,7 +33,7 @@ from registry import (
     resolve_local_checkpoint, split_dataset_dirs,
 )
 
-PORT_DEFAULT = "/dev/tty.usbmodem5B910455151"
+PORT_DEFAULT = os.environ.get("SO101_PORT", "/dev/tty.usbmodem_SO101")
 
 # lerobot-rollout's episodic run() saves the in-progress episode on Esc and on Ctrl+C (shutdown event, then its
 # finally block); robot_client_record saves it on Esc. A saved episode counts toward the target however short it is.

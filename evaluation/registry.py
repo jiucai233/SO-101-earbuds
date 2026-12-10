@@ -2,13 +2,19 @@
 
 import glob
 import json
+import os
 import re
 from pathlib import Path
 
 import pandas as pd
 
 HERE = Path(__file__).resolve().parent
-REPO = HERE.parents[1]
+if "LEROBOT_REPO" in os.environ:
+    REPO = Path(os.environ["LEROBOT_REPO"]).expanduser()
+elif (HERE.parents[1] / "src/lerobot").exists():
+    REPO = HERE.parents[1]
+else:
+    REPO = Path.cwd()
 CACHE = Path.home() / ".cache/huggingface/lerobot/local"
 # lerobot-rollout rejects dataset names that do not start with "rollout_" (rollout/context.py, build_rollout_context)
 PREFIX = "rollout_ablation20_"

@@ -5,6 +5,7 @@ Every number and image comes strictly from verified datasets, summaries, and Tic
 
 import json
 import math
+import os
 import shutil
 import sys
 from pathlib import Path
@@ -17,12 +18,13 @@ import numpy as np
 import pandas as pd
 from PIL import Image, ImageDraw, ImageFont
 
-sys.path.insert(0, "/Users/jiucai/my_codes/lerobot/local")
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "data_processing"))
 import glitch_detect as gd
 
-REPO = Path("/Users/jiucai/my_codes/lerobot")
-FIG_DIR = REPO / "local/tech_report/figures"
-SCRATCH = Path("/Users/jiucai/.gemini/antigravity/brain/5a69b6a7-060b-4d86-9a3b-bec6cdda5c1e/scratch/report_figs")
+REPO = Path(os.environ.get("LEROBOT_REPO", ROOT)).expanduser()
+FIG_DIR = ROOT / "report/figures"
+SCRATCH = FIG_DIR / "_scratch"
 FIG_DIR.mkdir(parents=True, exist_ok=True)
 SCRATCH.mkdir(parents=True, exist_ok=True)
 

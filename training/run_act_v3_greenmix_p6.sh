@@ -1,6 +1,6 @@
 #!/bin/bash
 set -e
-cd /Users/jiucai/my_codes/lerobot
+cd "${LEROBOT_REPO:-$PWD}"
 
 # 1. Primary deployable model: ACT on 50% raw + 50% GreenAug texture mix, pause-capped (K=6), chunk=50
 caffeinate -i uv run lerobot-train \
